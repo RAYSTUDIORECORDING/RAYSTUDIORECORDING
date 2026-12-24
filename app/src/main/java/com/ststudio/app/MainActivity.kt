@@ -3,159 +3,207 @@ package com.ststudio.app
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.AudioTrack
-import android.media.MediaRecorder
-import android.media.AudioManager
+import android.media.*
 import android.os.Bundle
+import android.os.Environment
 import android.os.Process
-import android.widget.*
 import android.graphics.Color
+import android.view.Gravity
+import android.widget.*
 import java.io.*
 
 class MainActivity : Activity() {
-    private val green = Color.rgb(32, 190, 105)
+    private val green = Color.rgb(35, 210, 125)
+    private val bg = Color.rgb(9, 12, 11)
+    private val white = Color.WHITE
     private var recorder: AudioRecord? = null
-    private var track: AudioTrack? = null
+    private var player: AudioTrack? = null
     @Volatile private var running = false
-    @Volatile private var tune = false
-    @Volatile private var reverb = false
-    @Volatile private var gain = 1.0f
+    @Volatile private var gain = 1f
+    @Volatile private var filterOn = false
+    @Volatile private var echoOn = false
+    @Volatile private var reverbOn = false
+    @Volatile private var compressorOn = false
     private var worker: Thread? = null
-    private val sampleRate = 44100
-    private var outputFile: File? = null
-    private val pcm = ArrayList<Short>()
+    private val rate = 44100
+    private val samples = ArrayList<Short>()
+    private var savedFile: File? = null
+    private lateinit var status: TextView
+    private lateinit var saved: TextView
+    private lateinit var recordButton: Button
+    private lateinit var stopButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(12, 35, 24)
+        window.statusBarColor = bg
         window.navigationBarColor = Color.BLACK
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
-        }
-        buildUi()
+        makeUi()
     }
 
-    private fun buildUi() {
-        val page = LinearLayout(this).apply {
+    private fun makeUi() {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(22, 28, 22, 20)
-            setBackgroundColor(Color.rgb(9, 19, 14))
+            setPadding(22, 22, 22, 18)
+            setBackgroundColor(bg)
         }
-        fun label(s:String, size:Float, color:Int=Color.WHITE) = TextView(this).apply {
-            text=s; textSize=size; setTextColor(color); setPadding(0,8,0,8)
+        fun text(value: String, size: Float, color: Int = white) = TextView(this).apply {
+            text = value; textSize = size; setTextColor(color); setPadding(0, 7, 0, 7)
         }
-        page.addView(label("ST STUDIO", 30f, green))
-        page.addView(label("MOBILE RECORDING STUDIO  •  v1.0", 11f, Color.LTGRAY))
-        page.addView(label("VOCAL RECORDING", 18f))
-        page.addView(label("Gunakan earphone untuk menghindari feedback saat monitoring.", 13f, Color.LTGRAY))
-        val status=label("● SIAP MEREKAM",14f,green)
-        page.addView(status)
-        val record=Button(this).apply { text="●  MULAI REKAM"; setTextColor(Color.WHITE); setBackgroundColor(green) }
-        page.addView(record)
-        val stop=Button(this).apply { text="■  STOP & SIMPAN"; isEnabled=false }
-        page.addView(stop)
-        page.addView(label("EFEK REAL-TIME",18f))
-        val auto=Switch(this).apply { text="AutoTune (eksperimental)"; setTextColor(Color.WHITE); setOnCheckedChangeListener { _,v -> tune=v } }
-        page.addView(auto)
-        val echo=Switch(this).apply { text="Reverb sederhana"; setTextColor(Color.WHITE); setOnCheckedChangeListener { _,v -> reverb=v } }
-        page.addView(echo)
-        page.addView(label("Input gain",14f))
-        val volume=SeekBar(this).apply { max=200; progress=100; setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-            override fun onProgressChanged(s:SeekBar?,p:Int,u:Boolean){ gain=p/100f }
-            override fun onStartTrackingTouch(s:SeekBar?) {}
-            override fun onStopTrackingTouch(s:SeekBar?) {}
-        }) }
-        page.addView(volume)
-        page.addView(label("PRESET SUARA",18f))
-        val presets=arrayOf("Natural Vocal","Studio Clean","Rap Vocal","Warm Vocal","Echo Vocal","Deep Voice")
-        val spinner=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,presets) }
-        page.addView(spinner)
-        page.addView(label("Preset dasar; efek lanjutan memerlukan implementasi DSP tambahan.",12f,Color.LTGRAY))
-        page.addView(label("REKAMAN TERSIMPAN",18f))
-        val fileLabel=label("Belum ada rekaman.",13f,Color.LTGRAY)
-        page.addView(fileLabel)
-        page.addView(Space(this), LinearLayout.LayoutParams(1,0,1f))
-        page.addView(label("ST STUDIO  •  Audio diproses lokal di perangkat",11f,Color.GRAY))
-        setContentView(page)
+        root.addView(text("ST STUDIO", 29f, green))
+        root.addView(text("MOBILE VOCAL RECORDING", 11f, Color.LTGRAY))
+        root.addView(text("RECORDING", 17f))
+        status = text("● READY", 14f, green)
+        root.addView(status)
+        recordButton = Button(this).apply { text = "●  START RECORDING"; setTextColor(Color.BLACK); setBackgroundColor(green) }
+        stopButton = Button(this).apply { text = "■  STOP & SAVE"; isEnabled = false }
+        root.addView(recordButton)
+        root.addView(stopButton)
+        root.addView(text("INPUT GAIN", 13f))
+        val gainBar = SeekBar(this).apply {
+            max = 200; progress = 100
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { gain = p / 100f }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        root.addView(gainBar)
+        root.addView(text("REAL-TIME EFFECTS", 17f))
+        addSwitch(root, "Tone filter", { filterOn = it })
+        addSwitch(root, "Echo", { echoOn = it })
+        addSwitch(root, "Reverb", { reverbOn = it })
+        addSwitch(root, "Compressor", { compressorOn = it })
+        root.addView(text("VOICE PRESETS", 17f))
+        val presets = arrayOf("Natural", "Clean Studio", "Rap Vocal", "Warm", "Bright")
+        root.addView(Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, presets)
+        })
+        root.addView(text("SAVED RECORDINGS", 17f))
+        saved = text("No recording yet.", 12f, Color.LTGRAY)
+        root.addView(saved)
+        root.addView(Space(this), LinearLayout.LayoutParams(1, 0, 1f))
+        root.addView(text("Use headphones to prevent audio feedback.", 11f, Color.GRAY))
+        setContentView(ScrollView(this).apply { addView(root) })
 
-        record.setOnClickListener {
+        recordButton.setOnClickListener {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),10); return@setOnClickListener
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
+                return@setOnClickListener
             }
             try {
-                startAudio()
-                status.text="● SEDANG MEREKAM"; record.isEnabled=false; stop.isEnabled=true
-            } catch (e:Exception) { status.text="Gagal membuka mikrofon: ${e.message}" }
+                startRecording()
+                status.text = "● RECORDING"
+                recordButton.isEnabled = false
+                stopButton.isEnabled = true
+            } catch (e: Exception) {
+                status.text = "Microphone error: ${e.message}"
+            }
         }
-        stop.setOnClickListener {
-            stopAudio()
-            status.text="● REKAMAN SELESAI"; record.isEnabled=true; stop.isEnabled=false
-            outputFile?.let { fileLabel.text="Tersimpan: ${it.name}\n${it.absolutePath}" }
-        }
+        stopButton.setOnClickListener { finishRecording() }
     }
 
-    private fun startAudio() {
-        val min=AudioRecord.getMinBufferSize(sampleRate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
-        val outMin=AudioTrack.getMinBufferSize(sampleRate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
-        val size=maxOf(min,outMin,4096)
-        recorder=AudioRecord(MediaRecorder.AudioSource.MIC,sampleRate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,size)
-        track=AudioTrack(AudioManager.STREAM_MUSIC,sampleRate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT,size,AudioTrack.MODE_STREAM)
-        if(recorder?.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("Mikrofon tidak tersedia")
-        pcm.clear(); running=true
-        recorder!!.startRecording(); track!!.play()
-        worker=Thread {
+    private fun addSwitch(root: LinearLayout, title: String, changed: (Boolean) -> Unit) {
+        root.addView(Switch(this).apply {
+            text = title; setTextColor(white)
+            setOnCheckedChangeListener { _, checked -> changed(checked) }
+        })
+    }
+
+    private fun startRecording() {
+        val minIn = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val minOut = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (minIn <= 0 || minOut <= 0) error("Audio device is not supported")
+        val size = maxOf(minIn, minOut, 8192)
+        val input = AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
+        val output = AudioTrack(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build(),
+            AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+            size, AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE)
+        check(input.state == AudioRecord.STATE_INITIALIZED) { "Microphone unavailable" }
+        check(output.state == AudioTrack.STATE_INITIALIZED) { "Audio output unavailable" }
+        synchronized(samples) { samples.clear() }
+        recorder = input; player = output
+        running = true
+        input.startRecording(); output.play()
+        worker = Thread {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-            val buffer=ShortArray(1024)
-            while(running) {
-                val n=recorder?.read(buffer,0,buffer.size) ?: 0
-                if(n>0) {
-                    val processed=ShortArray(n)
-                    synchronized(pcm) { for(i in 0 until n) pcm.add(buffer[i]) }
-                    for(i in 0 until n) {
-                        var x=(buffer[i]*gain).toInt().coerceIn(-32768,32767)
-                        if(reverb && i>0) x=(x + processed[i-1]*0.18f).toInt().coerceIn(-32768,32767)
-                        // Placeholder only: no pitch correction algorithm is applied here.
-                        if(tune) x=x
-                        processed[i]=x.toShort()
+            val buffer = ShortArray(1024)
+            var lowPass = 0f
+            var echoDelay = ShortArray(rate / 3)
+            var echoIndex = 0
+            var reverbA = 0f
+            var reverbB = 0f
+            while (running) {
+                val count = input.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
+                if (count <= 0) continue
+                val rendered = ShortArray(count)
+                for (i in 0 until count) {
+                    var x = buffer[i].toFloat() * gain
+                    if (filterOn) {
+                        lowPass += 0.22f * (x - lowPass)
+                        x = lowPass
                     }
-                    track?.write(processed,0,n)
+                    if (echoOn) {
+                        val delayed = echoDelay[echoIndex].toFloat()
+                        echoDelay[echoIndex] = x.toInt().coerceIn(-32768, 32767).toShort()
+                        echoIndex = (echoIndex + 1) % echoDelay.size
+                        x += delayed * 0.28f
+                    }
+                    if (reverbOn) {
+                        val wet = reverbA * 0.55f + reverbB * 0.25f
+                        reverbB = reverbA
+                        reverbA = (x + wet * 0.35f).coerceIn(-32768f, 32767f)
+                        x = x * 0.72f + wet * 0.28f
+                    }
+                    if (compressorOn) {
+                        val magnitude = kotlin.math.abs(x)
+                        if (magnitude > 9000f) x = kotlin.math.sign(x) * (9000f + (magnitude - 9000f) * 0.35f)
+                    }
+                    rendered[i] = x.toInt().coerceIn(-32768, 32767).toShort()
                 }
+                synchronized(samples) { for (i in 0 until count) samples.add(rendered[i]) }
+                output.write(rendered, 0, count, AudioTrack.WRITE_BLOCKING)
             }
         }.apply { start() }
     }
 
-    private fun stopAudio() {
-        running=false
-        try { worker?.join(500) } catch (_:Exception) {}
-        try { recorder?.stop() } catch (_:Exception) {}
-        try { track?.stop() } catch (_:Exception) {}
-        recorder?.release(); track?.release(); recorder=null; track=null
-        val dir=getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC) ?: filesDir
-        outputFile=File(dir,"ST_STUDIO_${System.currentTimeMillis()}.wav")
-        writeWav(outputFile!!)
+    private fun finishRecording() {
+        running = false
+        try { worker?.join(1500) } catch (_: InterruptedException) {}
+        try { recorder?.stop() } catch (_: Exception) {}
+        try { player?.pause(); player?.flush(); player?.stop() } catch (_: Exception) {}
+        recorder?.release(); player?.release()
+        recorder = null; player = null; worker = null
+        val folder = getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: filesDir
+        savedFile = File(folder, "ST_STUDIO_${System.currentTimeMillis()}.wav")
+        writeWav(savedFile!!)
+        status.text = "● SAVED"
+        saved.text = "Saved locally: ${savedFile!!.name}"
+        recordButton.isEnabled = true; stopButton.isEnabled = false
     }
 
-    private fun writeWav(file:File) {
-        val data:ByteArray
-        synchronized(pcm) {
-            val bytes=ByteArray(pcm.size*2)
-            for(i in pcm.indices) {
-                val v=pcm[i].toInt()
-                bytes[i*2]=(v and 255).toByte(); bytes[i*2+1]=((v shr 8) and 255).toByte()
+    private fun writeWav(file: File) {
+        val data = synchronized(samples) {
+            ByteArray(samples.size * 2).also { bytes ->
+                for (i in samples.indices) {
+                    val v = samples[i].toInt()
+                    bytes[i * 2] = (v and 255).toByte()
+                    bytes[i * 2 + 1] = ((v shr 8) and 255).toByte()
+                }
             }
-            data=bytes
         }
-        DataOutputStream(BufferedOutputStream(FileOutputStream(file))).use { o ->
-            fun ascii(s:String){ o.writeBytes(s) }
-            fun le(v:Int){ o.writeByte(v and 255); o.writeByte((v shr 8) and 255); o.writeByte((v shr 16) and 255); o.writeByte((v shr 24) and 255) }
-            ascii("RIFF"); le(36+data.size); ascii("WAVE"); ascii("fmt "); le(16)
-            o.writeByte(1); o.writeByte(0); o.writeByte(1); o.writeByte(0)
-            le(sampleRate); le(sampleRate*2); o.writeByte(2); o.writeByte(0); o.writeByte(16); o.writeByte(0)
-            ascii("data"); le(data.size); o.write(data)
+        DataOutputStream(BufferedOutputStream(FileOutputStream(file))).use { out ->
+            fun ascii(s: String) = out.writeBytes(s)
+            fun le(v: Int) { out.writeByte(v); out.writeByte(v shr 8); out.writeByte(v shr 16); out.writeByte(v shr 24) }
+            ascii("RIFF"); le(36 + data.size); ascii("WAVE"); ascii("fmt "); le(16)
+            le(1); le(1); le(rate); le(rate * 2); out.writeByte(2); out.writeByte(0); out.writeByte(16); out.writeByte(0)
+            ascii("data"); le(data.size); out.write(data)
         }
     }
 
-    override fun onDestroy() { if(running) stopAudio(); super.onDestroy() }
+    override fun onDestroy() {
+        if (running) finishRecording()
+        super.onDestroy()
+    }
 }
