@@ -197,7 +197,11 @@ class MainActivity : Activity() {
             fun ascii(s: String) = out.writeBytes(s)
             fun le(v: Int) { out.writeByte(v); out.writeByte(v shr 8); out.writeByte(v shr 16); out.writeByte(v shr 24) }
             ascii("RIFF"); le(36 + data.size); ascii("WAVE"); ascii("fmt "); le(16)
-            le(1); le(1); le(rate); le(rate * 2); out.writeByte(2); out.writeByte(0); out.writeByte(16); out.writeByte(0)
+            out.writeByte(1); out.writeByte(0) // PCM format
+            out.writeByte(1); out.writeByte(0) // mono channel
+            le(rate); le(rate * 2)
+            out.writeByte(2); out.writeByte(0) // block align
+            out.writeByte(16); out.writeByte(0) // 16-bit samples
             ascii("data"); le(data.size); out.write(data)
         }
     }
